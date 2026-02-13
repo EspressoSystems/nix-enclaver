@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
     flake-utils.url = "github:numtide/flake-utils";
     nix-enclaver = {
-      url = "path:../../";
+      url = "github:EspressoSystems/nix-enclaver/v0.1.0";
       # Don't override nixpkgs - let nix-enclaver use its own for Rust compatibility
     };
   };
@@ -32,6 +32,7 @@
                     sha256 = "sha256-X9NUKodo+HIZ7Fcc2boTTSp9c+E4fqZZBxmRQv/gPuQ=";
                     finalImageTag = "luke-testing";
                   };
+                  #dockerImagePath = /home/luke/code/nitro-espresso-integration/reproducible16.tar;  
 
                   # Extract the Docker image layers to a directory
                   extractedDockerImage = pkgs.runCommand "extracted-docker-rootfs" {

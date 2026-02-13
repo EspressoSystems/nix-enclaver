@@ -85,14 +85,19 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "path": "../../",
-        "type": "path"
+        "lastModified": 1771018062,
+        "narHash": "sha256-d76qZpWCDQAK2JZfi/CIK7FzvmDP1H5Lglt7ulcCP8c=",
+        "owner": "EspressoSystems",
+        "repo": "nix-enclaver",
+        "rev": "d4bb3f01a979082fa88bd101e2431b187e1a8176",
+        "type": "github"
       },
       "original": {
-        "path": "../../",
-        "type": "path"
-      },
-      "parent": []
+        "owner": "EspressoSystems",
+        "ref": "v0.1.0",
+        "repo": "nix-enclaver",
+        "type": "github"
+      }
     },
     "nixpkgs": {
       "locked": {

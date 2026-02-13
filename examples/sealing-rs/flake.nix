@@ -1,128 +1,71 @@
 {
-  description = "An enclave that uses KMS to reproduce a secret only it can access";
+  description = "Reproducible AWS Nitro EIF builds using nix-enclaver";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rust-overlay.url = "github:oxalica/rust-overlay";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
     flake-utils.url = "github:numtide/flake-utils";
-    enclaver = {
-      url = "github:joshdoman/enclaver";
-      inputs.nixpkgs.follows = "nixpkgs";
+    nix-enclaver = {
+      url = "github:joshdoman/nix-enclaver/v0.6.1";
+      # Don't override nixpkgs - let nix-enclaver use its own for Rust compatibility
     };
   };
 
-  outputs = { self, nixpkgs, rust-overlay, flake-utils, enclaver }:
+  outputs = inputs@{ self, nixpkgs, flake-utils, nix-enclaver, ... }:
     let
-      perSystem = (system:
-        let
-          overlays = [ (import rust-overlay) ];
-          pkgs = import nixpkgs {
-            inherit system overlays;
-          };
-
-          # Function to create packages for a specific target architecture
-          makePackagesForTarget = targetArch:
-            let
-              arch = if targetArch == "aarch64" then "aarch64" else "x86_64";
-
-              muslTarget = if targetArch == "aarch64"
-                then "aarch64-unknown-linux-musl"
-                else "x86_64-unknown-linux-musl";
-
-              pkgsMusl = import nixpkgs {
-                inherit system overlays;
-                crossSystem = {
-                  config = muslTarget;
-                };
-              };
-
-              # Build the enclave server application
-              sealed-enclave = pkgsMusl.rustPlatform.buildRustPackage {
-                pname = "sealed-enclave";
-                version = "0.1.0";
-                src = ./.;
-
-                cargoLock.lockFile = ./Cargo.lock;
-                doCheck = false;
-
-                # Statically link against musl for a minimal environment
-                RUSTFLAGS = "-C target-feature=+crt-static";
-
-                # Environment variables from Dockerfile
-                RUST_LOG = "info";
-                RUST_BACKTRACE = "1";
-
-                # Create the entrypoint binary expected by enclaver
-                postInstall = ''
-                  cp -L $out/bin/sealed-enclave $out/bin/entrypoint
-                '';
-              };
-
-              makeAppEif = enclaver.lib.${system}.${arch}.makeAppEif or enclaver.lib.${system}.makeAppEif;
-
-              # Build the EIF using the enclaver.yaml from root directory
-              eifBuild = makeAppEif {
-                appPackage = sealed-enclave;
-                configFile = ./enclaver.yaml;
-              };
-
-            in {
-              inherit makeAppEif;
-              eif = eifBuild.eif;
-              rootfs = eifBuild.rootfs;
-              app = sealed-enclave;
-            };
-
-          # Native architecture
-          nativeArch = if pkgs.stdenv.isAarch64 then "aarch64" else "x86_64";
-          nativePackages = makePackagesForTarget nativeArch;
-
-          # Cross-compilation targets
-          x86Packages = makePackagesForTarget "x86_64";
-          aarch64Packages = makePackagesForTarget "aarch64";
-
-        in
-        {
-          packages = {
-            # Default to native EIF for enclave builds
-            default = nativePackages.eif;
-            
-            # Native packages
-            app = nativePackages.app;
-            rootfs = nativePackages.rootfs;
-            eif = nativePackages.eif;
-
-            # Cross-compilation targets
-            x86_64-eif = x86Packages.eif;
-            aarch64-eif = aarch64Packages.eif;
-          };
-
-          devShells.default = pkgs.mkShell {
-            buildInputs = with pkgs; [
-              rust-bin.stable.latest.default
-              pkg-config
-              openssl
-              cacert
-              curl
-              dnsutils
-            ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
-              darwin.apple_sdk.frameworks.Security
-              darwin.apple_sdk.frameworks.SystemConfiguration
-            ];
-
-            # Development environment variables
-            RUST_LOG = "debug";
-            RUST_BACKTRACE = "1";
-          };
-
-          # Development apps for easy testing
-          apps = {
-            default = flake-utils.lib.mkApp {
-              drv = nativePackages.app;
-              name = "sealed-enclave";
-            };
-          };
-        });
+      systems = builtins.attrNames nix-enclaver.packages;
+      enclaverYaml = ./enclaver/enclaver.yaml;
     in
-      flake-utils.lib.eachDefaultSystem perSystem;
+    flake-utils.lib.eachSystem systems (system:
+      let
+        pkgs = import nixpkgs { inherit system; };
+        lib = pkgs.lib;
+        enclaverLib = nix-enclaver.lib.${system};
+
+        # Nitro binary - extracted from Docker image and staged in build-outputs/
+        # The CI workflow extracts this from the specified nitro-node image
+        nitroBinary = pkgs.stdenv.mkDerivation {
+          pname = "nitro-node";
+          version = "extracted";
+          src = ./build-outputs/nitro;
+          dontUnpack = true;
+          installPhase = ''
+            mkdir -p $out/bin
+            cp $src $out/bin/nitro
+            chmod +x $out/bin/nitro
+          '';
+          meta.platforms = [ "x86_64-linux" ];
+        };
+
+        appPackage = pkgs.callPackage ./nix/app { inherit nitroBinary; };
+
+        x86Eif = enclaverLib.x86_64.makeAppEif {
+          appPackage = appPackage;
+          configFile = enclaverYaml;
+        };
+
+        armEif = enclaverLib.aarch64.makeAppEif {
+          appPackage = appPackage;
+          configFile = enclaverYaml;
+        };
+
+      in {
+        packages = {
+          default = x86Eif.eif;
+          eif = x86Eif.eif;
+          rootfs = x86Eif.rootfs;
+          app = appPackage;
+          enclaver = nix-enclaver.packages.${system}.enclaver;
+          x86_64-eif = x86Eif.eif;
+          aarch64-eif = armEif.eif;
+        };
+
+        devShells.default = pkgs.mkShell {
+          buildInputs = [
+            nix-enclaver.packages.${system}.enclaver
+            pkgs.jq
+          ];
+        };
+      }) // {
+        lib = nix-enclaver.lib;
+      };
 }

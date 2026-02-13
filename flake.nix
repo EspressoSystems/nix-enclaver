@@ -75,6 +75,11 @@
                   NET = yes;
                   VSOCKETS = yes;
                   VIRTIO_VSOCKETS = yes;
+                  NFS_FS = pkgs.lib.mkForce yes;       # NFS client filesystem support
+                  NFS_V3 = pkgs.lib.mkForce yes;       # NFSv3 client
+                  NFS_V4 = pkgs.lib.mkForce yes;       # NFSv4 client
+                  NFS_V4_1 = pkgs.lib.mkForce yes;     # NFSv4.1 client
+                  NFS_V4_2 = pkgs.lib.mkForce yes;     # NFSv4.2 client
                   NSM = yes;  # Enable NSM driver for KMS operations (merged in 6.8+)
                 };
                 ignoreConfigErrors = false;  # Fail on invalid configs for determinism
@@ -95,10 +100,17 @@
                     then builtins.head nameMatch
                     else "application");
 
+                  # Wrapper script that invokes bash on the real entrypoint
+                  entrypointWrapper = pkgs.writeScriptBin "entrypoint-wrapper" ''
+                    #!/bin/sh
+                    echo "Executing: /bin/bash /bin/entrypoint"
+                    exec /bin/bash /bin/entrypoint
+                  '';
+
                   entrypointScript = pkgs.writeShellScriptBin "start-enclaver" ''
                     #!${pkgs.pkgsStatic.busybox}/bin/sh
                     set -ex
-                    exec /bin/odyn --config-dir /etc/enclaver /bin/entrypoint
+                    exec /bin/odyn --config-dir /etc/enclaver /bin/entrypoint-wrapper
                   '';
 
                   # 3(a). Assemble the Root Filesystem
@@ -110,14 +122,22 @@
                       pkgsMusl.stdenv.cc.libc
                       entrypointScript
                       pkgs.patchelf
+                      pkgs.pkgsStatic.socat
+                      pkgs.pkgsStatic.jq
+                      pkgs.pkgsStatic.bash
+                      pkgs.file
                     ];
                   } ''
                     mkdir -p $out/bin $out/lib $out/etc/enclaver
                     cp -L ${pkgsMusl.stdenv.cc.libc}/lib/* $out/lib/
                     cp -L ${enclaverCrate}/bin/odyn $out/bin/odyn
 
-                    # Copy all binaries from the app package
-                    cp -L ${appPackage}/bin/* $out/bin/
+                    # Copy the entire app package structure (not just bin/)
+                    # This preserves directories like /home/user, /usr/local, etc. from Docker images
+                    cp -rL ${appPackage}/* $out/ || true
+
+                    # Copy all binaries from the app package (overwrites if exists)
+                    cp -L ${appPackage}/bin/* $out/bin/ || true
 
                     # Ensure the entrypoint binary exists
                     if [ ! -f ${appPackage}/bin/entrypoint ]; then
@@ -128,20 +148,39 @@
                     # Make all binaries writable for patchelf
                     chmod +w $out/bin/*
 
-                    # Patch all binaries with the interpreter
+                    # Patch only ELF binaries with the interpreter (skip scripts and symlinks)
+                    echo "Patching ELF binaries with interpreter: ${interpreter}"
                     for binary in $out/bin/*; do
-                      if [ -f "$binary" ] && [ -x "$binary" ]; then
-                        patchelf --set-interpreter ${interpreter} "$binary" || true
+                      if [ -f "$binary" ] && [ ! -L "$binary" ] && [ -x "$binary" ]; then
+                        # Check if it's an ELF binary before patching
+                        if file "$binary" | grep -q "ELF"; then
+                          echo "Patching: $binary"
+                          patchelf --set-interpreter ${interpreter} "$binary" || echo "Failed to patch: $binary"
+                        fi
                       fi
                     done
 
                     # Copy the static busybox binary to provide shell tools
-                    cp -L ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin/
+                    cp -L ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin/ || true
 
-                    # Get all busybox applets and create symlinks
+                    # Get all busybox applets and create symlinks (only if not already present)
                     ${pkgs.pkgsStatic.busybox}/bin/busybox --list | while read applet; do
-                      ln -s /bin/busybox $out/bin/$applet
+                      if [ ! -e "$out/bin/$applet" ]; then
+                        ln -s /bin/busybox $out/bin/$applet
+                      fi
                     done
+
+                    # Copy socat for vsock tunneling
+                    cp -L ${pkgs.pkgsStatic.socat}/bin/socat $out/bin/
+                    chmod +x $out/bin/socat
+
+                    # Copy jq for JSON processing
+                    cp -L ${pkgs.pkgsStatic.jq}/bin/jq $out/bin/
+                    chmod +x $out/bin/jq
+
+                    # Copy bash for running bash scripts (statically linked)
+                    cp -L ${pkgs.pkgsStatic.bash}/bin/bash $out/bin/
+                    chmod +x $out/bin/bash
 
                     # Copy the entrypoint script and make it executable
                     cp -L ${entrypointScript}/bin/start-enclaver $out/bin/start-enclaver

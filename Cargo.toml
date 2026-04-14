@@ -30,7 +30,7 @@ log = "0.4"
 pretty_env_logger = "0.5"
 nix = "0.24"
 futures = "0.3"
-rand = { version = "0.8", features = ["std", "std_rng"] }
+rand = { version = "0.9", features = ["std", "std_rng"] }
 futures-util = "0.3"
 clap = { version = "4.5.48", features = ["derive"] }
 serde_yaml = "0.9"
